@@ -4,8 +4,8 @@ import NextTopLoader from "nextjs-toploader";
 import React from "react";
 
 export const metadata: Metadata = {
-  title: "Tenant Login | Joee Solutions ",
-  description: "Welcome to Joee Solutions",
+  title: "Tenant Login | LociCare ",
+  description: "Welcome to LociCare",
 };
 
 function TenantLoginLayout({ children }: { children: React.ReactNode }) {

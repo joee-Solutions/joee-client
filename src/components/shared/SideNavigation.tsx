@@ -89,7 +89,7 @@ const SideNavigation = ({ onClose }: SideNavigationProps) => {
           className="w-16 h-16"
           priority
         />
-        <p>LociCare by Joee</p>
+        <p>LociCare by JOEE Solutions</p>
       </div>
       {visibleNav.map((item) => {
         const NavIcon = item.icon as React.ComponentType<{
