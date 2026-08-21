@@ -11,16 +11,10 @@ import {
 import { Controller, useFieldArray, useFormContext } from "react-hook-form";
 import { DatePicker } from "@/components/ui/date-picker";
 import { Button } from "@/components/ui/button";
-import { Plus, Edit2, Trash2, X, Check } from "lucide-react";
+import { Plus, Edit2, Trash2, X } from "lucide-react";
 import { formatDateLocal, parseISOStringToLocalDate } from "@/lib/utils";
-
-// Define the type for a surgery entry
-type SurgeryEntry = {
-  id: number;
-  surgeryType: string;
-  date: string;
-  additionalInfo: string;
-};
+import { z } from "zod";
+import { FormDataStepper } from "../PatientStepper";
 
 const surgeryTypes = [
   "Appendectomy",
@@ -36,12 +30,10 @@ const surgeryTypes = [
   "Other",
 ];
 
-// schema.ts
-import { z } from "zod";
-import { FormDataStepper } from "../PatientStepper";
 export const surgeryHistorySchema = z.array(
   z.object({
     surgeryType: z.string().optional(),
+    otherSurgeryType: z.string().optional(),
     date: z.string().optional(),
     additionalInfo: z.string().optional(),
   })
@@ -69,7 +61,7 @@ export default function SurgeryHistoryForm() {
   }, [surgeryHistory]);
 
   const handleAddNew = () => {
-    append({ surgeryType: "", date: "", additionalInfo: "" });
+    append({ surgeryType: "", otherSurgeryType: "", date: "", additionalInfo: "" });
     setEditingIndex(fields.length);
   };
 
@@ -81,95 +73,108 @@ export default function SurgeryHistoryForm() {
     setEditingIndex(null);
   };
 
-  const handleSave = () => {
-    setEditingIndex(null);
-  };
-
   const renderEditForm = (index: number) => (
     <div className="border border-gray-300 rounded-lg p-6 bg-gray-50">
       <div className="mb-4">
         <h3 className="text-lg font-semibold">Edit Surgery Entry</h3>
-            </div>
+      </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {/* Surgery Type */}
-              <Controller
-                name={`surgeryHistory.${index}.surgeryType`}
-                control={control}
-                render={({ field }) => (
-                  <div>
-                    <label
-                htmlFor={`surgeryType`}
-                      className="block text-base text-black font-normal mb-2"
-                    >
-                      Surgery Type
-                    </label>
-                    <Select
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {/* Surgery Type */}
+        <Controller
+          name={`surgeryHistory.${index}.surgeryType`}
+          control={control}
+          render={({ field }) => (
+            <div>
+              <label
+                htmlFor={`surgeryType-${index}`}
+                className="block text-base text-black font-normal mb-2"
+              >
+                Surgery Type
+              </label>
+              <Select
                 value={field.value || ""}
-                      onValueChange={field.onChange}
-                    >
-                      <SelectTrigger className="w-full p-3 border border-[#737373] h-14 rounded flex justify-between items-center">
-                        <SelectValue placeholder="Select surgery type" />
-                      </SelectTrigger>
-                      <SelectContent className="z-10 bg-white">
-                        {surgeryTypes.map((type) => (
-                          <SelectItem key={type} value={type} className="hover:bg-gray-200">
-                            {type}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                )}
-              />
-
-              {/* Date */}
-              <div>
-                <label
-                  htmlFor={'date'}
-                  className="block text-base text-black font-normal mb-2"
-                >
-                  Date
-                </label>
-                <Controller
-                  name={`surgeryHistory.${index}.date`}
-                  control={control}
-                  render={({ field }) => (
-                    <DatePicker
-                      date={field.value ? parseISOStringToLocalDate(field.value) : undefined}
-                      onDateChange={(date) => field.onChange(date ? formatDateLocal(date) : '')}
-                      placeholder="Select surgery date"
-                    />
+                onValueChange={field.onChange}
+              >
+                <SelectTrigger className="w-full p-3 border border-[#737373] h-14 rounded flex justify-between items-center">
+                  <SelectValue placeholder="Select surgery type" />
+                </SelectTrigger>
+                <SelectContent className="z-10 bg-white">
+                  {surgeryTypes.map((type) => (
+                    <SelectItem key={type} value={type} className="hover:bg-gray-200">
+                      {type}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {field.value === "Other" && (
+                <div className="mt-4">
+                  <label className="block text-base text-black font-normal mb-2">
+                    Specify Other Surgery Type
+                  </label>
+                  <Input
+                    className="w-full p-3 border border-[#737373] h-14 rounded"
+                    placeholder="Enter surgery type"
+                    {...register(`surgeryHistory.${index}.otherSurgeryType`)}
+                  />
+                  {errors.surgeryHistory?.[index]?.otherSurgeryType && (
+                    <p className="text-red-500 text-sm mt-1">
+                      {errors.surgeryHistory[index].otherSurgeryType?.message}
+                    </p>
                   )}
-                />
-                {errors.surgeryHistory?.[index]?.date && (
-                  <p className="text-red-500 text-sm mt-1">
-                    {errors.surgeryHistory[index].date.message}
-                  </p>
-                )}
-        </div>
-              </div>
+                </div>
+              )}
+            </div>
+          )}
+        />
 
-              {/* Additional Information */}
-              <div className="mt-6">
-                <label
+        {/* Date */}
+        <div>
+          <label
+            htmlFor={`date-${index}`}
+            className="block text-base text-black font-normal mb-2"
+          >
+            Date
+          </label>
+          <Controller
+            name={`surgeryHistory.${index}.date`}
+            control={control}
+            render={({ field }) => (
+              <DatePicker
+                date={field.value ? parseISOStringToLocalDate(field.value) : undefined}
+                onDateChange={(date) => field.onChange(date ? formatDateLocal(date) : "")}
+                placeholder="Select surgery date"
+              />
+            )}
+          />
+          {errors.surgeryHistory?.[index]?.date && (
+            <p className="text-red-500 text-sm mt-1">
+              {errors.surgeryHistory[index].date.message}
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Additional Information */}
+      <div className="mt-6">
+        <label
           htmlFor={`additionalInfo-${index}`}
-                  className="block text-base text-black font-normal mb-2"
-                >
-                  Additional Information
-                </label>
-                <Textarea
-                  {...register(`surgeryHistory.${index}.additionalInfo`)}
-                  className="w-full h-32 p-3 border border-[#737373] rounded"
-                  rows={4}
-                  placeholder="Enter additional information"
-                />
-                {errors.surgeryHistory?.[index]?.additionalInfo && (
-                  <p className="text-red-500 text-sm mt-1">
-                    {errors.surgeryHistory[index].additionalInfo.message}
-                  </p>
-                )}
-              </div>
+          className="block text-base text-black font-normal mb-2"
+        >
+          Additional Information
+        </label>
+        <Textarea
+          {...register(`surgeryHistory.${index}.additionalInfo`)}
+          className="w-full h-32 p-3 border border-[#737373] rounded"
+          rows={4}
+          placeholder="Enter additional information"
+        />
+        {errors.surgeryHistory?.[index]?.additionalInfo && (
+          <p className="text-red-500 text-sm mt-1">
+            {errors.surgeryHistory[index].additionalInfo.message}
+          </p>
+        )}
+      </div>
 
       {/* Cancel Button - Auto-save is enabled */}
       <div className="flex justify-end gap-3 mt-6 pt-6 border-t border-gray-200">
@@ -197,7 +202,7 @@ export default function SurgeryHistoryForm() {
           <Plus className="w-4 h-4" />
           Add Surgery
         </Button>
-            </div>
+      </div>
 
       {/* List View - Sorted by Date */}
       {sortedSurgeries.length > 0 && (
@@ -206,17 +211,25 @@ export default function SurgeryHistoryForm() {
             const isEditing = editingIndex === index;
 
             if (isEditing) {
-              return <div key={index}>{renderEditForm(index)}</div>;
+              return <div key={fields[index]?.id ?? index}>{renderEditForm(index)}</div>;
             }
+
+            const displayType =
+              surgery?.surgeryType === "Other" && surgery?.otherSurgeryType
+                ? surgery.otherSurgeryType
+                : surgery?.surgeryType || "Surgery";
 
             // List View Display
             return (
-              <div key={index} className="border border-gray-200 rounded-lg p-4 bg-white hover:shadow-md transition-shadow">
+              <div
+                key={fields[index]?.id ?? index}
+                className="border border-gray-200 rounded-lg p-4 bg-white hover:shadow-md transition-shadow"
+              >
                 <div className="flex justify-between items-start">
                   <div className="flex-1">
                     <div className="flex items-center gap-4 mb-2">
                       <h3 className="text-lg font-semibold text-gray-900">
-                        {surgery.surgeryType || "Surgery"}
+                        {displayType}
                       </h3>
                       {surgery.date && (
                         <span className="text-sm text-gray-500">
@@ -259,9 +272,10 @@ export default function SurgeryHistoryForm() {
       {sortedSurgeries.length === 0 && (
         <div className="text-center py-12 text-gray-500">
           <p className="text-lg mb-2">No surgery entries recorded</p>
-          <p className="text-sm">Click "Add Surgery" to add a new entry</p>
-          </div>
+          <p className="text-sm">Click &quot;Add Surgery&quot; to add a new entry</p>
+        </div>
       )}
     </div>
   );
 }
+

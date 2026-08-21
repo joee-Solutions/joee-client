@@ -8,7 +8,6 @@ import { Button } from "@/components/ui/button";
 import { shouldSuppressUserFacingApiError } from "@/framework/api-errors";
 import { processRequestOfflineAuth } from "@/framework/offline-https";
 import { API_ENDPOINTS } from "@/framework/api-endpoints";
-import { getTenantId } from "@/framework/https";
 import { getRolesFromUser, isTenantAdmin } from "@/utils/permissions";
 import { useRouter } from "next/navigation";
 
@@ -17,7 +16,10 @@ type ReportTabKey =
   | "visits"
   | "prescriptions"
   | "diagnosis"
+  | "allergies"
   | "users";
+
+const EMPTY_CELL = "N/A";
 
 type Meta = {
   total: number;
@@ -32,9 +34,16 @@ const TABS: { key: ReportTabKey; title: string; endpoint: string }[] = [
   { key: "patients", title: "Patients", endpoint: API_ENDPOINTS.REPORT_PATIENTS },
   { key: "visits", title: "Visits", endpoint: API_ENDPOINTS.REPORT_VISITS },
   { key: "prescriptions", title: "Prescriptions", endpoint: API_ENDPOINTS.REPORT_PRESCRIPTIONS },
-  { key: "diagnosis", title: "Diagnosis & Allergies", endpoint: API_ENDPOINTS.REPORT_DIAGNOSIS_ALLERGIES },
+  { key: "diagnosis", title: "Diagnosis", endpoint: API_ENDPOINTS.REPORT_DIAGNOSIS_ALLERGIES },
+  { key: "allergies", title: "Allergies", endpoint: API_ENDPOINTS.REPORT_DIAGNOSIS_ALLERGIES },
   { key: "users", title: "Users", endpoint: API_ENDPOINTS.REPORT_USERS },
 ];
+
+function nestedDatasetKeyForTab(tab: ReportTabKey): "diagnoses" | "allergies" | undefined {
+  if (tab === "diagnosis") return "diagnoses";
+  if (tab === "allergies") return "allergies";
+  return undefined;
+}
 
 const PATIENT_HIDDEN_COLUMNS = new Set([
   "id",
@@ -47,6 +56,24 @@ const PATIENT_HIDDEN_COLUMNS = new Set([
   "tenant_id",
   "tenantId",
 ]);
+
+/** Columns/keys that make Excel hard to read — omit or summarize in exports. */
+const EXPORT_OMIT_KEYS = new Set([
+  ...PATIENT_HIDDEN_COLUMNS,
+  "image",
+  "patient_image",
+  "photo",
+  "avatar",
+  "profile_picture",
+  "image_url",
+  "patient_id",
+  "user_id",
+  "created_at",
+  "updated_at",
+  "createdAt",
+  "updatedAt",
+]);
+
 const PATIENT_COMPLEX_FIELDS = new Set([
   "allergies",
   "diagnosis_history",
@@ -60,6 +87,191 @@ const PATIENT_COMPLEX_FIELDS = new Set([
   "surgery_history",
   "status",
 ]);
+
+/** Preferred patient export columns (readable, left-to-right). */
+const PATIENT_EXPORT_COLUMNS: { key: string; label: string }[] = [
+  { key: "__sn", label: "S/N" },
+  { key: "first_name", label: "First Name" },
+  { key: "last_name", label: "Last Name" },
+  { key: "sex", label: "Sex" },
+  { key: "date_of_birth", label: "Date of Birth" },
+  { key: "email", label: "Email" },
+  { key: "phone", label: "Phone" },
+  { key: "address", label: "Address" },
+  { key: "city", label: "City" },
+  { key: "state", label: "State" },
+  { key: "marital_status", label: "Marital Status" },
+  { key: "allergies_summary", label: "Allergies" },
+  { key: "diagnosis_summary", label: "Diagnoses" },
+  { key: "visits_summary", label: "Visits" },
+  { key: "prescriptions_summary", label: "Prescriptions" },
+];
+
+function pickFirst(...values: unknown[]): string {
+  for (const v of values) {
+    if (v == null) continue;
+    const s = String(v).trim();
+    if (s) return s;
+  }
+  return "";
+}
+
+function summarizeListField(value: unknown, labelSingular: string): string {
+  if (value == null || value === "") return EMPTY_CELL;
+  if (Array.isArray(value)) {
+    if (!value.length) return EMPTY_CELL;
+    if (typeof value[0] !== "object") {
+      return value.map((v) => String(v)).filter(Boolean).join(", ") || EMPTY_CELL;
+    }
+    // Prefer a short human label from common keys
+    const labels = value
+      .slice(0, 5)
+      .map((item) => {
+        if (!item || typeof item !== "object") return String(item ?? "");
+        const o = item as Record<string, unknown>;
+        return pickFirst(
+          o.name,
+          o.diagnosis,
+          o.condition,
+          o.allergy,
+          o.medication,
+          o.drug_name,
+          o.title,
+          o.type
+        );
+      })
+      .filter(Boolean);
+    const extra = value.length > 5 ? ` (+${value.length - 5} more)` : "";
+    if (labels.length) return `${labels.join("; ")}${extra}`;
+    return `${value.length} ${labelSingular}${value.length === 1 ? "" : "s"}`;
+  }
+  if (typeof value === "object") {
+    const o = value as Record<string, unknown>;
+    return pickFirst(o.name, o.status, o.label) || EMPTY_CELL;
+  }
+  return String(value);
+}
+
+function flattenPatientForExport(row: Record<string, any>, index: number): Record<string, string | number> {
+  const contact = (row.contact_info ?? {}) as Record<string, unknown>;
+  return {
+    __sn: index + 1,
+    first_name: pickFirst(row.first_name, row.firstname, row.firstName),
+    last_name: pickFirst(row.last_name, row.lastname, row.lastName),
+    sex: pickFirst(row.sex, row.gender),
+    date_of_birth: formatCellValue(row.date_of_birth ?? row.dob ?? row.dateOfBirth),
+    email: pickFirst(contact.email, row.email),
+    phone: pickFirst(
+      contact.phone_number_mobile,
+      contact.phone_number_home,
+      contact.phone_number,
+      row.phone_number_mobile,
+      row.phone
+    ),
+    address: pickFirst(contact.address, contact.current_address, row.address),
+    city: pickFirst(contact.city, row.city),
+    state: pickFirst(contact.state, contact.region, row.state),
+    marital_status: pickFirst(row.marital_status, row.maritalStatus),
+    allergies_summary: summarizeListField(row.allergies, "allergy"),
+    diagnosis_summary: summarizeListField(
+      row.diagnosis_history ?? row.diagnoses ?? row.diagnosis,
+      "diagnosis"
+    ),
+    visits_summary: summarizeListField(row.visits, "visit"),
+    prescriptions_summary: summarizeListField(row.prescriptions, "prescription"),
+  };
+}
+
+function flattenGenericRowForExport(
+  row: Record<string, any>,
+  index: number
+): Record<string, string | number> {
+  const out: Record<string, string | number> = { "S/N": index + 1 };
+
+  const patient = row.patient;
+  if (patient && typeof patient === "object") {
+    const p = patient as Record<string, unknown>;
+    out["Patient"] = pickFirst(
+      [p.first_name, p.last_name].filter(Boolean).join(" "),
+      [p.firstname, p.lastname].filter(Boolean).join(" "),
+      p.name,
+      p.full_name
+    ) || EMPTY_CELL;
+  }
+
+  const user = row.user ?? row.doctor;
+  if (user && typeof user === "object") {
+    const u = user as Record<string, unknown>;
+    out["Doctor / User"] = pickFirst(
+      [u.firstname, u.lastname].filter(Boolean).join(" "),
+      [u.first_name, u.last_name].filter(Boolean).join(" "),
+      u.name
+    ) || EMPTY_CELL;
+  }
+
+  for (const [key, value] of Object.entries(row)) {
+    if (EXPORT_OMIT_KEYS.has(key)) continue;
+    if (key === "patient" || key === "user" || key === "doctor") continue;
+
+    const label = humanize(key);
+    if (value != null && typeof value === "object") {
+      if (Array.isArray(value)) {
+        out[label] = summarizeListField(value, "item");
+      } else {
+        // Skip deep nested objects that aren't patient/user (already handled)
+        const summary = summarizeListField(value, "item");
+        if (summary !== EMPTY_CELL) out[label] = summary;
+      }
+      continue;
+    }
+    out[label] = formatCellValue(value);
+  }
+
+  return out;
+}
+
+function flattenUsersSummaryForExport(row: Record<string, any>): Record<string, string | number> {
+  return {
+    "Total Users": row.totalUsers ?? EMPTY_CELL,
+    "Male": row.maleCount ?? EMPTY_CELL,
+    "Female": row.femaleCount ?? EMPTY_CELL,
+    "Active": row.activeCount ?? EMPTY_CELL,
+    "Inactive": row.inactiveCount ?? EMPTY_CELL,
+    "Created This Month": row.usersCreatedThisMonth ?? EMPTY_CELL,
+  };
+}
+
+function recordsToSheetMatrix(records: Record<string, string | number>[]): (string | number)[][] {
+  if (!records.length) return [["Message"], ["No records available."]];
+  // Stable column order from first row, then any extras from later rows
+  const headers: string[] = [];
+  const seen = new Set<string>();
+  for (const rec of records) {
+    for (const key of Object.keys(rec)) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        headers.push(key);
+      }
+    }
+  }
+  return [
+    headers,
+    ...records.map((rec) => headers.map((h) => (rec[h] == null || rec[h] === "" ? EMPTY_CELL : rec[h]))),
+  ];
+}
+
+function autoColumnWidths(matrix: (string | number)[][]): { wch: number }[] {
+  if (!matrix.length) return [];
+  const colCount = matrix[0].length;
+  const widths: number[] = Array.from({ length: colCount }, () => 10);
+  for (const row of matrix.slice(0, 200)) {
+    row.forEach((cell, i) => {
+      const len = String(cell ?? "").length;
+      widths[i] = Math.min(42, Math.max(widths[i], len + 2));
+    });
+  }
+  return widths.map((wch) => ({ wch }));
+}
 
 function normalizeKeyForMatch(key: string): string {
   return key.toLowerCase().replace(/[\s_-]+/g, "");
@@ -102,9 +314,29 @@ function isComplexPatientsColumn(columnKey: string, value: unknown): boolean {
   return !!value && typeof value === "object";
 }
 
-function extractRowsAndMeta(payload: any): { rows: any[]; meta: Meta } {
+function extractRowsAndMeta(
+  payload: any,
+  nestedKey?: "diagnoses" | "allergies"
+): { rows: any[]; meta: Meta } {
   const d1 = payload?.data ?? payload;
   const d2 = d1?.data ?? d1;
+
+  if (nestedKey) {
+    const nestedRows =
+      d2?.[nestedKey]?.data ??
+      d2?.data?.[nestedKey]?.data ??
+      d1?.data?.[nestedKey]?.data ??
+      d1?.[nestedKey]?.data;
+    const nestedMeta =
+      d2?.[nestedKey]?.meta ??
+      d2?.data?.[nestedKey]?.meta ??
+      d1?.data?.[nestedKey]?.meta ??
+      d1?.[nestedKey]?.meta;
+    if (Array.isArray(nestedRows)) {
+      return { rows: nestedRows, meta: { ...DEFAULT_META, ...(nestedMeta ?? {}) } };
+    }
+    return { rows: [], meta: DEFAULT_META };
+  }
 
   if (Array.isArray(d2?.data)) {
     return { rows: d2.data, meta: { ...DEFAULT_META, ...(d2.meta ?? {}) } };
@@ -112,22 +344,6 @@ function extractRowsAndMeta(payload: any): { rows: any[]; meta: Meta } {
 
   if (Array.isArray(d1?.data)) {
     return { rows: d1.data, meta: { ...DEFAULT_META, ...(d1.meta ?? {}) } };
-  }
-
-  // diagnosis-allergies can return nested object with diagnoses.data
-  // Supported examples:
-  // 1) { data: { status, data: { diagnoses: { data, meta } } } }
-  // 2) { data: { diagnoses: { data, meta } } }
-  const diagnosisRows =
-    d2?.diagnoses?.data ??
-    d2?.data?.diagnoses?.data ??
-    d1?.data?.diagnoses?.data;
-  const diagnosisMeta =
-    d2?.diagnoses?.meta ??
-    d2?.data?.diagnoses?.meta ??
-    d1?.data?.diagnoses?.meta;
-  if (Array.isArray(diagnosisRows)) {
-    return { rows: diagnosisRows, meta: { ...DEFAULT_META, ...(diagnosisMeta ?? {}) } };
   }
 
   if (Array.isArray(d2)) {
@@ -172,7 +388,7 @@ function humanize(key: string): string {
 }
 
 function formatCellValue(value: unknown): string {
-  if (value == null || value === "") return "—";
+  if (value == null || value === "") return EMPTY_CELL;
   if (typeof value === "boolean") return value ? "Yes" : "No";
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
     const dt = new Date(value);
@@ -194,16 +410,16 @@ function isLikelyImageUrl(value: unknown): boolean {
 }
 
 function summarizeComplexField(value: unknown): string {
-  if (value == null || value === "") return "—";
+  if (value == null || value === "") return EMPTY_CELL;
   if (Array.isArray(value)) {
-    if (value.length === 0) return "—";
+    if (value.length === 0) return EMPTY_CELL;
     if (typeof value[0] === "object") return `${value.length} item(s)`;
     return value.map((v) => formatCellValue(v)).join(", ");
   }
   if (typeof value === "object") {
     const obj = value as Record<string, unknown>;
     const meaningful = Object.values(obj).filter((v) => v != null && String(v).trim() !== "");
-    if (meaningful.length === 0) return "—";
+    if (meaningful.length === 0) return EMPTY_CELL;
     if (obj.status != null) return String(obj.status);
     return `${meaningful.length} field(s)`;
   }
@@ -212,15 +428,15 @@ function summarizeComplexField(value: unknown): string {
 
 function renderComplexFieldDetails(value: unknown): string {
   const formatNested = (v: unknown): string => {
-    if (v == null || v === "") return "—";
+    if (v == null || v === "") return EMPTY_CELL;
     if (Array.isArray(v)) {
-      if (!v.length) return "—";
+      if (!v.length) return EMPTY_CELL;
       return v.map((item) => formatNested(item)).join(", ");
     }
     if (typeof v === "object") {
       const obj = v as Record<string, unknown>;
       const entries = Object.entries(obj).filter(([, val]) => val != null && String(val).trim() !== "");
-      if (!entries.length) return "—";
+      if (!entries.length) return EMPTY_CELL;
       return entries
         .map(([k, val]) => `${humanize(k)}: ${formatNested(val)}`)
         .join("; ");
@@ -253,12 +469,34 @@ function renderComplexFieldDetails(value: unknown): string {
   return formatNested(value);
 }
 
+function isEmptyDisplayValue(value: string): boolean {
+  return value.trim().toUpperCase() === EMPTY_CELL;
+}
+
+const REPORT_CELL_BTN_BASE =
+  "inline-flex items-center justify-center whitespace-nowrap rounded-md border px-3 py-1.5 text-xs font-semibold leading-none shadow-sm transition focus:outline-none focus:ring-2 focus:ring-[#003465]/25";
+
+const REPORT_CELL_BTN_EMPTY = `${REPORT_CELL_BTN_BASE} border-slate-300 bg-white text-slate-700 hover:border-[#003465] hover:bg-[#E8F2FB] hover:text-[#003465]`;
+
+const REPORT_CELL_BTN_DETAIL = `${REPORT_CELL_BTN_BASE} border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100`;
+
+const REPORT_CELL_BTN_IMAGE = `${REPORT_CELL_BTN_BASE} border-[#003465]/30 bg-[#E8F2FB] text-[#003465] hover:bg-[#d9edff]`;
+
+function openDetailModal(
+  setDetailModal: (v: { title: string; value: unknown } | null) => void,
+  title: string,
+  value: unknown
+) {
+  setDetailModal({ title, value });
+}
+
 export default function ReportsPage() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<ReportTabKey>("patients");
   const [rows, setRows] = useState<any[]>([]);
   const [meta, setMeta] = useState<Meta>(DEFAULT_META);
   const [loading, setLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [detailModal, setDetailModal] = useState<{ title: string; value: unknown } | null>(null);
@@ -294,7 +532,8 @@ export default function ReportsPage() {
     if (
       activeTab === "visits" ||
       activeTab === "prescriptions" ||
-      activeTab === "diagnosis"
+      activeTab === "diagnosis" ||
+      activeTab === "allergies"
     ) {
       const filteredKeys = keys.filter((k) => k !== "patient_id");
       return ["__sn", ...filteredKeys];
@@ -334,7 +573,7 @@ export default function ReportsPage() {
           return;
         }
       }
-      const parsed = extractRowsAndMeta(response);
+      const parsed = extractRowsAndMeta(response, nestedDatasetKeyForTab(tab));
       setRows(parsed.rows);
       setMeta(parsed.meta);
     } catch (error: any) {
@@ -353,39 +592,162 @@ export default function ReportsPage() {
     }
   };
 
-  const onExportPatients = async () => {
+  const onExportAllReports = async () => {
     try {
-      const token = Cookies.get("auth_token");
-      const tenant = getTenantId();
-      const response = await fetch(`/api${API_ENDPOINTS.REPORT_PATIENTS_EXPORT}`, {
-        method: "GET",
-        headers: {
-          Accept: "application/octet-stream",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(tenant ? { "x-tenant-id": tenant } : {}),
-        },
+      setExporting(true);
+
+      const XLSX = await import("xlsx");
+      const pageLimit = 100;
+
+      const sanitizeSheetName = (name: string): string => {
+        const cleaned = name.replace(/[\\/*?:\[\]]/g, " ").trim() || "Sheet";
+        return cleaned.slice(0, 31);
+      };
+
+      const toExportMatrix = (
+        tab: ReportTabKey,
+        exportRows: any[]
+      ): (string | number)[][] => {
+        if (!exportRows.length) {
+          return [["Message"], ["No records available."]];
+        }
+
+        if (tab === "patients") {
+          const records = exportRows.map((row, idx) =>
+            flattenPatientForExport(row as Record<string, any>, idx)
+          );
+          return [
+            PATIENT_EXPORT_COLUMNS.map((c) => c.label),
+            ...records.map((rec) =>
+              PATIENT_EXPORT_COLUMNS.map((c) => {
+                const v = rec[c.key];
+                return v == null || v === "" ? EMPTY_CELL : v;
+              })
+            ),
+          ];
+        }
+
+        if (tab === "users") {
+          return recordsToSheetMatrix(
+            exportRows.map((row) => flattenUsersSummaryForExport(row as Record<string, any>))
+          );
+        }
+
+        return recordsToSheetMatrix(
+          exportRows.map((row, idx) =>
+            flattenGenericRowForExport(row as Record<string, any>, idx)
+          )
+        );
+      };
+
+      /** Fetch every page for one report tab. */
+      const fetchAllRowsForTab = async (tab: ReportTabKey): Promise<any[]> => {
+        const cfg = TABS.find((t) => t.key === tab);
+        if (!cfg) return [];
+
+        if (tab === "users") {
+          const response = await processRequestOfflineAuth("get", cfg.endpoint);
+          const summary = extractUsersSummary(response);
+          return summary ? [summary] : [];
+        }
+
+        const nestedKey = nestedDatasetKeyForTab(tab);
+        const allRows: any[] = [];
+        let page = 1;
+        let totalPages = 1;
+
+        do {
+          const endpoint = `${cfg.endpoint}?page=${page}&limit=${pageLimit}`;
+          const response = await processRequestOfflineAuth("get", endpoint);
+          const parsed = extractRowsAndMeta(response, nestedKey);
+          if (parsed.rows?.length) allRows.push(...parsed.rows);
+          totalPages = Math.max(1, Number(parsed.meta?.totalPages) || 1);
+          page += 1;
+        } while (page <= totalPages);
+
+        return allRows;
+      };
+
+      // diagnosis + allergies share one endpoint — fetch once and split.
+      const diagnosisAllergiesCache = new Map<"diagnoses" | "allergies", any[]>();
+      const fetchDiagnosisAllergiesOnce = async () => {
+        if (diagnosisAllergiesCache.size > 0) return;
+        const endpoint = API_ENDPOINTS.REPORT_DIAGNOSIS_ALLERGIES;
+        const allDiagnosis: any[] = [];
+        const allAllergies: any[] = [];
+        let page = 1;
+        let totalPages = 1;
+
+        do {
+          const response = await processRequestOfflineAuth(
+            "get",
+            `${endpoint}?page=${page}&limit=${pageLimit}`
+          );
+          const diagnosisParsed = extractRowsAndMeta(response, "diagnoses");
+          const allergiesParsed = extractRowsAndMeta(response, "allergies");
+          if (diagnosisParsed.rows?.length) allDiagnosis.push(...diagnosisParsed.rows);
+          if (allergiesParsed.rows?.length) allAllergies.push(...allergiesParsed.rows);
+          totalPages = Math.max(
+            1,
+            Number(diagnosisParsed.meta?.totalPages) || 1,
+            Number(allergiesParsed.meta?.totalPages) || 1
+          );
+          page += 1;
+        } while (page <= totalPages);
+
+        diagnosisAllergiesCache.set("diagnoses", allDiagnosis);
+        diagnosisAllergiesCache.set("allergies", allAllergies);
+      };
+
+      const workbook = XLSX.utils.book_new();
+      let totalExported = 0;
+
+      for (const tab of TABS) {
+        let exportRows: any[] = [];
+
+        if (tab.key === "diagnosis" || tab.key === "allergies") {
+          await fetchDiagnosisAllergiesOnce();
+          exportRows =
+            diagnosisAllergiesCache.get(
+              tab.key === "diagnosis" ? "diagnoses" : "allergies"
+            ) ?? [];
+        } else {
+          exportRows = await fetchAllRowsForTab(tab.key);
+        }
+
+        const sheetRows = toExportMatrix(tab.key, exportRows);
+        const worksheet = XLSX.utils.aoa_to_sheet(sheetRows);
+        worksheet["!cols"] = autoColumnWidths(sheetRows);
+        worksheet["!views"] = [{ state: "frozen", ySplit: 1, topLeftCell: "A2" }];
+        XLSX.utils.book_append_sheet(
+          workbook,
+          worksheet,
+          sanitizeSheetName(tab.title)
+        );
+        totalExported += exportRows.length;
+      }
+
+      if (totalExported === 0) {
+        toast.error("No report data available to export.", {
+          toastId: "report-export-empty",
+        });
+        return;
+      }
+
+      XLSX.writeFile(
+        workbook,
+        `all-reports-${new Date().toISOString().slice(0, 10)}.xlsx`
+      );
+
+      toast.success("All reports exported to Excel", {
+        toastId: "report-export-success",
       });
-      if (!response.ok) throw new Error(`Export failed (${response.status})`);
-
-      const blob = await response.blob();
-      const disposition = response.headers.get("content-disposition") || "";
-      const fallback = `patients-report-${new Date().toISOString().slice(0, 10)}.csv`;
-      const fileNameMatch = disposition.match(/filename="?([^"]+)"?/i);
-      const fileName = fileNameMatch?.[1] || fallback;
-
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      toast.success("Patients report exported", { toastId: "patients-report-export" });
     } catch (error: any) {
-      toast.error(error?.message || "Failed to export patients report", {
-        toastId: "patients-report-export-error",
+      toast.error(error?.message || "Failed to export report", {
+        toastId: "report-export-error",
       });
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -417,10 +779,13 @@ export default function ReportsPage() {
           <Button
             type="button"
             className="bg-[#003465] hover:bg-[#003465]/90"
-            onClick={onExportPatients}
+            onClick={onExportAllReports}
+            disabled={loading || exporting}
           >
             <Download className="mr-2 h-4 w-4 text-white" />
-            <span className="text-white">Export Patients</span>
+            <span className="text-white">
+              {exporting ? "Exporting..." : "Export All Reports"}
+            </span>
           </Button>
         </div>
       </div>
@@ -459,22 +824,22 @@ export default function ReportsPage() {
         </div>
       </div>
 
-      <div className="overflow-hidden rounded-xl border bg-white">
+      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="overflow-x-auto">
-          <table className="min-w-full border-collapse">
+          <table className="min-w-full border-separate border-spacing-0">
             <thead>
-              <tr className="bg-[#f5f8fc]">
+              <tr className="bg-gradient-to-r from-[#f5f8fc] to-[#eef5fb]">
                 {columns.length ? (
                   columns.map((c) => (
                     <th
                       key={c}
-                      className="whitespace-nowrap border-b px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600"
+                      className="whitespace-nowrap border-b border-slate-200 px-4 py-3.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-600 first:pl-5 last:pr-5"
                     >
                       {c === "__sn" ? "S/N" : humanize(c)}
                     </th>
                   ))
                 ) : (
-                  <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-600">
+                  <th className="border-b border-slate-200 px-4 py-3.5 text-left text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-600">
                     Data
                   </th>
                 )}
@@ -483,42 +848,90 @@ export default function ReportsPage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td className="px-4 py-6 text-sm text-gray-500" colSpan={Math.max(columns.length, 1)}>
-                    Loading report data...
+                  <td className="px-4 py-12 text-center text-sm text-gray-500" colSpan={Math.max(columns.length, 1)}>
+                    <div className="mx-auto flex max-w-md flex-col items-center gap-2">
+                      <div className="h-9 w-9 animate-pulse rounded-full bg-[#D9EDFF]" />
+                      <p className="font-medium text-slate-600">Loading report data...</p>
+                    </div>
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
                 <tr>
-                  <td className="px-4 py-6 text-sm text-gray-500" colSpan={Math.max(columns.length, 1)}>
-                    No records available.
+                  <td className="px-4 py-12 text-center text-sm text-gray-500" colSpan={Math.max(columns.length, 1)}>
+                    <div className="mx-auto max-w-md">
+                      <p className="font-medium text-slate-700">No records available.</p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Try another report tab or refresh to load the latest data.
+                      </p>
+                    </div>
                   </td>
                 </tr>
               ) : (
                 rows.map((row, idx) => (
-                  <tr key={idx} className="border-b last:border-b-0">
+                  <tr
+                    key={idx}
+                    className={`transition-colors hover:bg-[#f8fbff] ${
+                      idx % 2 === 0 ? "bg-white" : "bg-slate-50/55"
+                    }`}
+                  >
                     {columns.map((col) => (
-                      <td key={`${idx}-${col}`} className="whitespace-nowrap px-4 py-3 text-sm text-gray-800">
+                      <td
+                        key={`${idx}-${col}`}
+                        className="border-b border-slate-100 px-4 py-3.5 align-top text-sm first:pl-5 last:pr-5"
+                      >
                         {col === "__sn" ? (
-                          meta.page > 1 ? (meta.page - 1) * meta.limit + idx + 1 : idx + 1
+                          <span className="inline-flex min-w-[2rem] items-center justify-center rounded-full bg-[#E8F2FB] px-2.5 py-1 text-xs font-semibold text-[#003465]">
+                            {meta.page > 1 ? (meta.page - 1) * meta.limit + idx + 1 : idx + 1}
+                          </span>
                         ) : activeTab === "patients" && imageColumnKey && col === imageColumnKey && isLikelyImageUrl(row[col]) ? (
                           <button
                             type="button"
-                            className="text-[#003465] underline hover:text-[#1b5a95]"
+                            className={REPORT_CELL_BTN_IMAGE}
                             onClick={() => setImagePreview(String(row[col]))}
                           >
                             View Image
                           </button>
                         ) : activeTab === "patients" && isComplexPatientsColumn(col, row[col]) ? (
-                          <button
-                            type="button"
-                            className="text-left text-[#003465] underline hover:text-[#1b5a95]"
-                            onClick={() => setDetailModal({ title: humanize(col), value: row[col] })}
-                          >
-                            {summarizeComplexField(row[col])}
-                          </button>
-                        ) : (
-                          formatCellValue(row[col])
-                        )}
+                          (() => {
+                            const summary = summarizeComplexField(row[col]);
+                            const isEmpty = isEmptyDisplayValue(summary);
+                            return (
+                              <button
+                                type="button"
+                                className={isEmpty ? REPORT_CELL_BTN_EMPTY : REPORT_CELL_BTN_DETAIL}
+                                onClick={() =>
+                                  openDetailModal(
+                                    setDetailModal,
+                                    humanize(col),
+                                    isEmpty ? null : row[col]
+                                  )
+                                }
+                              >
+                                {summary}
+                              </button>
+                            );
+                          })()
+                        ) : (() => {
+                          const formatted = formatCellValue(row[col]);
+                          if (isEmptyDisplayValue(formatted)) {
+                            return (
+                              <button
+                                type="button"
+                                className={REPORT_CELL_BTN_EMPTY}
+                                onClick={() =>
+                                  openDetailModal(setDetailModal, humanize(col), null)
+                                }
+                              >
+                                {EMPTY_CELL}
+                              </button>
+                            );
+                          }
+                          return (
+                            <span className="block max-w-[260px] whitespace-normal break-words leading-6 text-gray-800">
+                              {formatted}
+                            </span>
+                          );
+                        })()}
                       </td>
                     ))}
                   </tr>

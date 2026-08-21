@@ -6,6 +6,7 @@ import { processRequestOfflineAuth } from "@/framework/offline-https";
 import { API_ENDPOINTS } from "@/framework/api-endpoints";
 import { getApiErrorMessagesString } from "@/utils/api-error";
 import { mapFormDataToPatientDto, normalizePatientData, sanitizePatientPayloadForApi, prepareCreatePayload } from "../utils/patientDataMapper";
+import { offlineDB } from "@/lib/offline-db";
 import { formatPhoneNumber } from "@/utils/phoneFormatter";
 import { isContactEmailValid, isContactMobileE164Valid } from "@/utils/patientContactValidation";
 
@@ -31,11 +32,12 @@ function stripInvalidContactFields(payload: any): void {
   normalizePhoneKey("phone_number_home");
 }
 import { validateRequiredFields, getFirstStepWithMissingData } from "@/utils/patientValidation";
+import { getPatientDraftKey, getLegacyPatientDraftKey } from "@/utils/patientDraftStorage";
 
 interface UsePatientFormOptions {
   methods: UseFormReturn<FormDataStepper>;
   slug: string;
-  patientId: number | null;
+  patientId: number | string | null;
   currentStep: number;
   completedSteps: Set<number>;
   setPatientId: (id: number | null) => void;
@@ -45,6 +47,8 @@ interface UsePatientFormOptions {
   setIsSavedToAPI: (saved: boolean) => void;
   setCurrentStep?: (step: number) => void;
   onSaveSuccess?: () => void;
+  /** When false, skip writing drafts (avoids wiping storage before hydrate). */
+  draftReady?: boolean;
 }
 
 /**
@@ -63,20 +67,36 @@ export function usePatientForm({
   setIsSavedToAPI,
   setCurrentStep,
   onSaveSuccess,
+  draftReady = true,
 }: UsePatientFormOptions) {
   
   // Save function - saves to localStorage and optionally to API
   const saveToLocalStorage = useCallback(async (showNotification = false, saveToAPI = false) => {
+    if (!draftReady && !saveToAPI) {
+      return;
+    }
+
     const formData = methods.getValues();
+    const draftKey = getPatientDraftKey(slug, patientId);
     try {
-      localStorage.setItem(`patient-${slug}`, JSON.stringify({
+      localStorage.setItem(draftKey, JSON.stringify({
         currentStep,
         completedSteps: Array.from(completedSteps),
         data: formData,
         patientId: patientId // Store patient ID in localStorage
       }));
+      // Clean up legacy key so it cannot overwrite restored progress
+      localStorage.removeItem(getLegacyPatientDraftKey(slug));
       
       if (saveToAPI) {
+        const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
+        const numericPatientId =
+          typeof patientId === "number" && Number.isFinite(patientId)
+            ? patientId
+            : typeof patientId === "string" && /^\d+$/.test(patientId)
+              ? Number(patientId)
+              : null;
+
         // Validate required fields before saving to API
         const validation = validateRequiredFields(formData);
         if (!validation.isValid) {
@@ -102,18 +122,87 @@ export function usePatientForm({
           
           let payload = sanitizePatientPayloadForApi(mappedData);
           stripInvalidContactFields(payload);
-          if (!patientId) {
+          if (!numericPatientId) {
             payload = prepareCreatePayload(payload, formData);
           }
           let response;
-          if (patientId) {
+          if (numericPatientId) {
             // Update existing patient
             response = await processRequestOfflineAuth(
               "patch",
-              API_ENDPOINTS.UPDATE_PATIENT(patientId),
+              API_ENDPOINTS.UPDATE_PATIENT(numericPatientId),
               payload
             );
           } else {
+            // Offline: avoid repeatedly queueing POST /tenant/patient for the same email.
+            // Without this, each "Create/Update" click can enqueue a new create, and sync will create duplicates.
+            if (isOffline) {
+              const patientEmailRaw = String(formData.addDemographic?.email ?? "").trim();
+              const patientEmail = patientEmailRaw.toLowerCase();
+              if (patientEmail) {
+                try {
+                  const cachedPatients = await offlineDB.getPatients(slug);
+                  for (const row of cachedPatients) {
+                    const rid = (row as any)?.id;
+                    const rowEmail =
+                      (row as any)?.contact_info?.email ??
+                      (row as any)?.email ??
+                      "";
+                    if (
+                      typeof rid === "string" &&
+                      rid.startsWith("offline-") &&
+                      rowEmail &&
+                      String(rowEmail).toLowerCase() === patientEmail
+                    ) {
+                      await offlineDB.delete("patients", rid);
+                    }
+                  }
+                } catch {
+                  /* best-effort */
+                }
+
+                try {
+                  const queued = await offlineDB.getQueuedRequests();
+                  for (const req of queued) {
+                    const reqMethod = String(req?.method ?? "").toLowerCase();
+                    if (reqMethod !== "post") continue;
+
+                    const normPath = String(req?.url ?? "")
+                      .replace(/^\/api/, "")
+                      .replace(/^\/+/, "")
+                      .split("?")[0]
+                      .toLowerCase();
+                    if (normPath !== "tenant/patient") continue;
+
+                    const reqTenantId = req?.headers?.["x-tenant-id"];
+                    if (reqTenantId && String(reqTenantId) !== slug) continue;
+
+                    let body: any = req?.body;
+                    if (typeof body === "string" && body) {
+                      try {
+                        body = JSON.parse(body);
+                      } catch {
+                        /* ignore */
+                      }
+                    }
+
+                    const queuedEmail =
+                      body?.contact_info?.email ??
+                      body?.email ??
+                      "";
+                    if (
+                      queuedEmail &&
+                      String(queuedEmail).toLowerCase() === patientEmail
+                    ) {
+                      await offlineDB.removeQueuedRequest(req.id);
+                    }
+                  }
+                } catch {
+                  /* best-effort */
+                }
+              }
+            }
+
             // Check if patient with this email already exists before creating
             const patientEmail = formData.addDemographic?.email;
             if (patientEmail) {
@@ -168,11 +257,17 @@ export function usePatientForm({
                   : null;
             if (numericId != null) {
               setPatientId(numericId);
-              const savedData = localStorage.getItem(`patient-${slug}`);
+              const createKey = getPatientDraftKey(slug, null);
+              const editKey = getPatientDraftKey(slug, numericId);
+              const savedData =
+                localStorage.getItem(createKey) ||
+                localStorage.getItem(getLegacyPatientDraftKey(slug));
               if (savedData) {
                 const parsed = JSON.parse(savedData);
                 parsed.patientId = numericId;
-                localStorage.setItem(`patient-${slug}`, JSON.stringify(parsed));
+                localStorage.setItem(editKey, JSON.stringify(parsed));
+                localStorage.removeItem(createKey);
+                localStorage.removeItem(getLegacyPatientDraftKey(slug));
               }
             }
           }
@@ -187,10 +282,8 @@ export function usePatientForm({
           setIsSavedToAPI(true); // Mark as saved to API
           setError(null);
           
-          // For edit mode, keep the form open after success.
-          // Only fire external "save complete" callbacks for new patient creation flows.
-          const wasCreateOperation = !patientId;
-          if (onSaveSuccess && wasCreateOperation) {
+          // Let parent flows react to both create + edit.
+          if (onSaveSuccess) {
             setTimeout(() => {
               onSaveSuccess();
             }, 500);
@@ -253,7 +346,7 @@ export function usePatientForm({
         autoClose: 3000 
       });
     }
-  }, [methods, currentStep, completedSteps, slug, patientId, setPatientId, setLoading, setError, setHasUnsavedChanges, setIsSavedToAPI, setCurrentStep, onSaveSuccess]);
+  }, [methods, currentStep, completedSteps, slug, patientId, setPatientId, setLoading, setError, setHasUnsavedChanges, setIsSavedToAPI, setCurrentStep, onSaveSuccess, draftReady]);
 
   // Track if save is in progress to prevent multiple simultaneous saves
   const isSavingRef = useRef(false);

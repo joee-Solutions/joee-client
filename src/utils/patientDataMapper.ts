@@ -355,7 +355,17 @@ export function mapFormDataToPatientDto(formData: FormDataStepper) {
       ...item,
       condition: item?.condition === "Other" && item?.otherCondition ? item.otherCondition : item?.condition,
     })),
-    surgeries: surgeryHistory || [],
+    surgeries: (surgeryHistory || []).map((item: any) => ({
+      ...item,
+      surgeryType:
+        item?.surgeryType === "Other" && item?.otherSurgeryType
+          ? item.otherSurgeryType
+          : item?.surgeryType ?? item?.type,
+      type:
+        item?.surgeryType === "Other" && item?.otherSurgeryType
+          ? item.otherSurgeryType
+          : item?.surgeryType ?? item?.type,
+    })),
     immunizations: immunizationHistory || [],
     familyHistory: (famhistory || []).map((item: any) => ({
       ...item,

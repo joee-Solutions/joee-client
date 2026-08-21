@@ -494,11 +494,25 @@ export default function DepartmentPage() {
       await mutateDepartments();
     } catch (error: any) {
       console.error("Failed to delete department:", error);
-      const errorText = getApiErrorMessagesString(error, "Failed to delete department.");
+      const apiMessage = getApiErrorMessagesString(
+        error,
+        "Failed to delete department."
+      );
+      const lower = apiMessage.toLowerCase();
+      const stillInUse =
+        error?.response?.status === 409 ||
+        lower.includes("still in use") ||
+        lower.includes("cannot delete resource");
+
+      const errorText = stillInUse
+        ? `Cannot delete "${selectedDepartment.name}" because it is still in use. Remove or reassign employees linked to this department, then try again.`
+        : apiMessage;
+
       toast.error(errorText, {
         toastId: "department-delete-error",
-        autoClose: 7000,
+        autoClose: 8000,
       });
+      // Keep delete modal open so the user can cancel after reading the message.
     }
   };
 

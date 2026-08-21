@@ -123,8 +123,13 @@ export default function RecentBackup({ showRestoreOnly = false }: RecentBackupPr
     }
     try {
       await processRequestOfflineAuth("post", API_ENDPOINTS.RESTORE_BACKUP(backupId));
-      toast.success("Backup restored successfully", { toastId: "backup-restore" });
-      await fetchBackups();
+      toast.success("Backup restored successfully. Reloading...", {
+        toastId: "backup-restore",
+      });
+      // Reload so the UI reflects restored data across the app.
+      setTimeout(() => {
+        window.location.reload();
+      }, 800);
     } catch (e: any) {
       toast.error((e?.response?.data?.message as string) ?? "Failed to restore", { toastId: "backup-restore-error" });
     }

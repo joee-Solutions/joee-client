@@ -40,7 +40,7 @@ const SymptomCategory = ({
   categoryKey: 'psychiatric' | 'endocrine' | 'haematologic' | 'allergic';
   symptoms: { id: string; label: string }[];
 }) => {
-  const { control, setValue } = useFormContext<Pick<FormDataStepper, 'additionalReview'>>();
+  const { control } = useFormContext<Pick<FormDataStepper, 'additionalReview'>>();
   
   return (
     <div className="mb-8">
@@ -56,10 +56,7 @@ const SymptomCategory = ({
                 <Checkbox
                   id={symptom.id}
                   checked={!!field.value}
-                  onCheckedChange={(checked) => {
-                    field.onChange(!!checked);
-                    setValue(`additionalReview.${categoryKey}.${symptom.id}` as any, !!checked);
-                  }}
+                  onCheckedChange={(checked) => field.onChange(!!checked)}
                   className="accent-green-600 w-6 h-6 rounded"
                 />
                 <label htmlFor={symptom.id} className="block text-base text-black font-normal mb-2">
@@ -77,7 +74,11 @@ const SymptomCategory = ({
           control={control}
           render={({ field }) => (
             <Textarea
-              {...field}
+              value={field.value ?? ""}
+              onChange={field.onChange}
+              onBlur={field.onBlur}
+              name={field.name}
+              ref={field.ref}
               className="w-full h-32 p-3 border border-[#737373] rounded"
             />
           )}
@@ -88,10 +89,8 @@ const SymptomCategory = ({
 };
 
 export default function MedicalSymptomsForm() {
-  const { formState: { errors } } = useFormContext<Pick<FormDataStepper, 'additionalReview'>>();
-
   return (
-    <form className="mx-auto p-6">
+    <div className="mx-auto p-6">
       <SymptomCategory
         title="Psychiatric"
         categoryKey="psychiatric"
@@ -128,6 +127,6 @@ export default function MedicalSymptomsForm() {
           { id: "allergicReactions", label: "Allergic Reactions" },
         ]}
       />
-    </form>
+    </div>
   );
 }

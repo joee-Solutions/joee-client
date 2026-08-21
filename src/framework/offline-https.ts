@@ -120,6 +120,19 @@ async function handleUnreachableGet(
     try {
       await offlineDB.init();
       const cached = await offlineDB.getCachedData(storeName, tenant);
+      // For GET /tenant/patient/:id we must return a single object (not the whole cached list),
+      // otherwise PatientStepper can't hydrate edit forms offline.
+      const idFromPath = extractIdFromPath(path);
+      if (storeName === "patients" && idFromPath) {
+        const match = cached.find(
+          (item: any) =>
+            String(item?.id ?? item?._id ?? "") === String(idFromPath)
+        );
+        const out = { data: { data: match ?? null } };
+        if (callback) callback(path, out);
+        return out;
+      }
+
       const out = toResponseShape(cached);
       if (callback) callback(path, out);
       return out;

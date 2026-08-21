@@ -35,6 +35,13 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { usePatientForm } from "../../../hooks/usePatientForm";
+import {
+  clearPatientDraft,
+  deriveCompletedStepsFromFormData,
+  getLegacyPatientDraftKey,
+  getPatientDraftKey,
+  readPatientDraft,
+} from "@/utils/patientDraftStorage";
 
 // Import form components
 import PatientDemographicsForm from "./PersonalInformation/PatientDemographicsForm";
@@ -294,7 +301,39 @@ const mapPatientDataToForm = (patientData: any): Partial<FormDataStepper> => {
     allergies: data.allergies || [],
     medHistory: data.medHistory || data.medicalHistory || data.medicalHistories || data.medical_history || [],
     diagnosisHistory: data.diagnosisHistory || data.diagnosis_history || [],
-    surgeryHistory: data.surgeryHistory || data.surgeries || data.surgery_history || [],
+    surgeryHistory: (() => {
+      const surgeries = data.surgeryHistory || data.surgeries || data.surgery_history || [];
+      if (!Array.isArray(surgeries)) return [];
+      const knownTypes = new Set([
+        "Appendectomy",
+        "Tonsillectomy",
+        "Gallbladder removal",
+        "Hip replacement",
+        "Knee replacement",
+        "Cesarean section",
+        "Heart surgery",
+        "Cataract surgery",
+        "Hernia repair",
+        "Thyroid surgery",
+        "Other",
+      ]);
+      return surgeries.map((surgery: any) => {
+        const type = surgery?.surgeryType || surgery?.type || "";
+        if (!type) return surgery;
+        if (knownTypes.has(type)) {
+          return {
+            ...surgery,
+            surgeryType: type,
+            otherSurgeryType: surgery?.otherSurgeryType || "",
+          };
+        }
+        return {
+          ...surgery,
+          surgeryType: "Other",
+          otherSurgeryType: type,
+        };
+      });
+    })(),
     immunizationHistory: data.immunizationHistory || data.immunizations || data.immunization_history || [],
     famhistory: data.famhistory || data.familyHistory || data.family_history || [],
     visits: data.visits || [],
@@ -331,54 +370,97 @@ const mapPatientDataToForm = (patientData: any): Partial<FormDataStepper> => {
     patientStatus: data.patientStatus || data.status ? {
       dischargeEntries: (data.patientStatus || data.status)?.dischargeEntries || (data.patientStatus || data.status)?.discharge_entries || []
     } : { dischargeEntries: [] },
-    // Transform reviewOfSystems nested structure back to reviewOfSystem flat structure
+    // API stores nested categories; form uses flat field names
     reviewOfSystem: (() => {
-      if (data.reviewOfSystem && typeof data.reviewOfSystem === 'object') {
-        return data.reviewOfSystem;
+      const source =
+        data.reviewOfSystem ||
+        data.reviewOfSystems ||
+        data.review_of_system ||
+        null;
+      if (!source || typeof source !== "object") return {};
+
+      // Already flat (form / localStorage shape)
+      if (
+        "headaches" in source ||
+        "urinaryFrequency" in source ||
+        "jointPain" in source ||
+        "depression" in source ||
+        "genitourinaryDetails" in source
+      ) {
+        return source;
       }
-      if (data.review_of_system && typeof data.review_of_system === 'object') {
-        return data.review_of_system;
-      }
-      // Backend returns reviewOfSystems as nested object, transform to flat structure
-      if (data.reviewOfSystems && typeof data.reviewOfSystems === 'object') {
-        const ros = data.reviewOfSystems;
-        return {
-          // Neurological
-          headaches: ros.neurological?.headache || false,
-          dizziness: ros.neurological?.dizziness || false,
-          numbnessWeakness: ros.neurological?.weakness || false,
-          seizures: ros.neurological?.seizures || false,
-          neurologicalDetails: ros.neurological?.notes || "",
-          // Psychiatric
-          depression: ros.psychiatric?.depression || false,
-          anxiety: ros.psychiatric?.anxiety || false,
-          sleepingDisturbances: ros.psychiatric?.sleeping_disturbance || false,
-          psychiatricDetails: ros.psychiatric?.notes || "",
-          // Endocrine
-          heatColdIntolerance: ros.endocrine?.heat_cold_intolerance || false,
-          excessiveThirstHunger: ros.endocrine?.excessive_thirst_hunger || false,
-          endocrineDetails: ros.endocrine?.notes || "",
-          // Haematologic/Lymphatic
-          easyBruising: ros.haematologic_lymphatic?.easy_bruising || false,
-          bleedingTendencies: ros.haematologic_lymphatic?.bleeding_tendencies || false,
-          haematologicDetails: ros.haematologic_lymphatic?.notes || "",
-          // Allergic/Immunologic
-          frequentInfections: ros.allergic_immunologic?.frequent_infections || false,
-          allergicReactions: ros.allergic_immunologic?.allergic_reactions || false,
-          allergicDetails: ros.allergic_immunologic?.notes || "",
-          // Genitourinary (if exists in backend)
-          urinaryFrequency: ros.genitourinary?.urinary_frequency || false,
-          dysuria: ros.genitourinary?.dysuria || false,
-          incontinence: ros.genitourinary?.incontinence || false,
-          genitourinaryDetails: ros.genitourinary?.notes || "",
-          // Musculoskeletal (if exists in backend)
-          jointPain: ros.musculoskeletal?.joint_pain || false,
-          muscleWeakness: ros.musculoskeletal?.muscle_weakness || false,
-          stiffness: ros.musculoskeletal?.stiffness || false,
-          musculoskeletalDetails: ros.musculoskeletal?.notes || "",
-        };
-      }
-      return {};
+
+      // Nested API shape → flatten for the form
+      const ros = source;
+      return {
+        headaches: ros.neurological?.headache ?? ros.neurological?.headaches ?? false,
+        dizziness: ros.neurological?.dizziness ?? false,
+        numbnessWeakness: ros.neurological?.weakness ?? ros.neurological?.numbnessWeakness ?? false,
+        seizures: ros.neurological?.seizures ?? false,
+        neurologicalDetails: ros.neurological?.notes ?? ros.neurological?.neurologicalDetails ?? "",
+        depression: ros.psychiatric?.depression ?? false,
+        anxiety: ros.psychiatric?.anxiety ?? false,
+        sleepingDisturbances:
+          ros.psychiatric?.sleeping_disturbance ??
+          ros.psychiatric?.sleepingDisturbances ??
+          false,
+        psychiatricDetails: ros.psychiatric?.notes ?? ros.psychiatric?.psychiatricDetails ?? "",
+        heatColdIntolerance:
+          ros.endocrine?.heat_cold_intolerance ??
+          ros.endocrine?.heatColdIntolerance ??
+          false,
+        excessiveThirstHunger:
+          ros.endocrine?.excessive_thirst_hunger ??
+          ros.endocrine?.excessiveThirstHunger ??
+          false,
+        endocrineDetails: ros.endocrine?.notes ?? ros.endocrine?.endocrineDetails ?? "",
+        easyBruising:
+          ros.haematologic_lymphatic?.easy_bruising ??
+          ros.haematologic?.easy_bruising ??
+          ros.haematologic_lymphatic?.easyBruising ??
+          false,
+        bleedingTendencies:
+          ros.haematologic_lymphatic?.bleeding_tendencies ??
+          ros.haematologic?.bleeding_tendencies ??
+          ros.haematologic_lymphatic?.bleedingTendencies ??
+          false,
+        haematologicDetails:
+          ros.haematologic_lymphatic?.notes ??
+          ros.haematologic?.notes ??
+          ros.haematologic_lymphatic?.haematologicDetails ??
+          "",
+        frequentInfections:
+          ros.allergic_immunologic?.frequent_infections ??
+          ros.allergic?.frequent_infections ??
+          ros.allergic_immunologic?.frequentInfections ??
+          false,
+        allergicReactions:
+          ros.allergic_immunologic?.allergic_reactions ??
+          ros.allergic?.allergic_reactions ??
+          ros.allergic_immunologic?.allergicReactions ??
+          false,
+        allergicDetails:
+          ros.allergic_immunologic?.notes ??
+          ros.allergic?.notes ??
+          ros.allergic_immunologic?.allergicDetails ??
+          "",
+        urinaryFrequency:
+          ros.genitourinary?.urinary_frequency ??
+          ros.genitourinary?.urinaryFrequency ??
+          false,
+        dysuria: ros.genitourinary?.dysuria ?? false,
+        incontinence: ros.genitourinary?.incontinence ?? false,
+        genitourinaryDetails:
+          ros.genitourinary?.notes ?? ros.genitourinary?.genitourinaryDetails ?? "",
+        jointPain: ros.musculoskeletal?.joint_pain ?? ros.musculoskeletal?.jointPain ?? false,
+        muscleWeakness:
+          ros.musculoskeletal?.muscle_weakness ??
+          ros.musculoskeletal?.muscleWeakness ??
+          false,
+        stiffness: ros.musculoskeletal?.stiffness ?? false,
+        musculoskeletalDetails:
+          ros.musculoskeletal?.notes ?? ros.musculoskeletal?.musculoskeletalDetails ?? "",
+      };
     })(),
     // Transform additionalReview nested structure back to form structure
     additionalReview: data.additionalReview ? {
@@ -465,6 +547,7 @@ export default function PatientStepper({ slug, patientId: propPatientId, onSaveC
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [patientId, setPatientId] = useState<number | null>(propPatientId || null);
   const [isSavedToAPI, setIsSavedToAPI] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
   
@@ -574,10 +657,26 @@ export default function PatientStepper({ slug, patientId: propPatientId, onSaveC
         methods.reset(mappedData);
         setIsSavedToAPI(true); // Data is loaded from API, so it's already saved
         setHasUnsavedChanges(false);
+
+        // Restore step progress from draft, otherwise infer from loaded data
+        const draftKey = getPatientDraftKey(slug, patientId);
+        const draft =
+          readPatientDraft(draftKey) ||
+          readPatientDraft(getLegacyPatientDraftKey(slug));
+        if (draft?.completedSteps?.length) {
+          setCompletedSteps(new Set(draft.completedSteps));
+        } else {
+          setCompletedSteps(new Set(deriveCompletedStepsFromFormData(mappedData)));
+        }
+        if (typeof draft?.currentStep === "number") {
+          setCurrentStep(draft.currentStep);
+        }
+        setDraftReady(true);
         console.log("Patient data loaded successfully into form");
         toast.success("Patient data loaded successfully", { autoClose: 2000 });
       } else {
         console.warn("Mapped data is empty or invalid");
+        setDraftReady(true);
         toast.warning("Patient data structure may be different than expected", { autoClose: 3000 });
       }
     }
@@ -587,8 +686,11 @@ export default function PatientStepper({ slug, patientId: propPatientId, onSaveC
       console.error("Error:", patientDataError);
       console.error("patientId:", patientId);
       console.error("slug:", slug);
+      setDraftReady(true);
+    } else if (patientId && !isLoadingPatient && !patientData) {
+      setDraftReady(true);
     }
-  }, [patientData, patientId, isLoadingPatient, methods, setIsSavedToAPI, setHasUnsavedChanges]);
+  }, [patientData, patientId, isLoadingPatient, methods, setIsSavedToAPI, setHasUnsavedChanges, slug, patientDataError]);
 
   // Use the patient form hook for save and auto-save logic
   const { saveToLocalStorage, handleSave } = usePatientForm({
@@ -604,6 +706,7 @@ export default function PatientStepper({ slug, patientId: propPatientId, onSaveC
     setIsSavedToAPI,
     setCurrentStep,
     onSaveSuccess: onSaveComplete,
+    draftReady,
   });
   
   // Update isSavedToAPI when patientId changes or when save succeeds
@@ -716,51 +819,80 @@ export default function PatientStepper({ slug, patientId: propPatientId, onSaveC
     setPendingNavigation(null);
   };
 
-  // Auto-save when step changes
+  // Auto-save when step changes (only after draft hydration so reload does not wipe progress)
   useEffect(() => {
+    if (!draftReady) return;
     saveToLocalStorage();
-  }, [currentStep, saveToLocalStorage]);
+  }, [currentStep, saveToLocalStorage, draftReady]);
 
-  // Load from localStorage on mount:
-  // - For new patient page: always start fresh (clear any stale draft)
-  // - For edit page: only use draft when we don't yet have a patientId (i.e., unsaved draft, not an existing API patient)
+  // Restore draft on mount (create) or step progress (edit). Do not clear drafts on reload.
   useEffect(() => {
     if (isNewPatient) {
-      localStorage.removeItem(`patient-${slug}`);
-      setCurrentStep(0);
-      setCompletedSteps(new Set());
-      setPatientId(null);
-      methods.reset();
-      return;
-    }
+      const draftKey = getPatientDraftKey(slug, null);
+      const draft =
+        readPatientDraft(draftKey) ||
+        readPatientDraft(getLegacyPatientDraftKey(slug));
 
-    // If we're editing an existing patient (patientId already known), prefer API data and skip local draft
-    if (patientId) {
-      return;
-    }
-
-    const stored = localStorage.getItem(`patient-${slug}`);
-    if (!stored) return;
-
-    try {
-      const parsedData = JSON.parse(stored);
-      if (parsedData.patientId && !patientId) {
-        setPatientId(parsedData.patientId);
-        setIsSavedToAPI(true);
-      }
-      if (parsedData.data) {
-        methods.reset(parsedData.data);
-        if (parsedData.currentStep !== undefined) {
-          setCurrentStep(parsedData.currentStep);
+      if (draft?.data) {
+        methods.reset(draft.data as FormDataStepper);
+        if (typeof draft.currentStep === "number") {
+          setCurrentStep(draft.currentStep);
         }
-        if (parsedData.completedSteps) {
-          setCompletedSteps(new Set(parsedData.completedSteps));
+        if (draft.completedSteps?.length) {
+          setCompletedSteps(new Set(draft.completedSteps));
+        } else {
+          setCompletedSteps(new Set(deriveCompletedStepsFromFormData(draft.data as FormDataStepper)));
+        }
+        if (draft.patientId && typeof draft.patientId === "number") {
+          setPatientId(draft.patientId);
+          setIsSavedToAPI(true);
         }
         toast.success("Patient draft loaded successfully", { autoClose: 2000 });
       }
-    } catch (error) {
-      console.error("Failed to load patient data from localStorage:", error);
+      setDraftReady(true);
+      return;
     }
+
+    // Edit mode: restore step progress from draft; form body comes from API effect
+    if (patientId) {
+      const draftKey = getPatientDraftKey(slug, patientId);
+      const draft =
+        readPatientDraft(draftKey) ||
+        readPatientDraft(getLegacyPatientDraftKey(slug));
+      if (
+        draft &&
+        (draft.patientId == null || String(draft.patientId) === String(patientId))
+      ) {
+        if (typeof draft.currentStep === "number") {
+          setCurrentStep(draft.currentStep);
+        }
+        if (draft.completedSteps?.length) {
+          setCompletedSteps(new Set(draft.completedSteps));
+        }
+      }
+      // draftReady is set after API load (or error) so empty form is not saved first
+      return;
+    }
+
+    // Fallback: no patientId yet (rare) — try legacy/new draft
+    const draft =
+      readPatientDraft(getPatientDraftKey(slug, null)) ||
+      readPatientDraft(getLegacyPatientDraftKey(slug));
+    if (draft?.data) {
+      methods.reset(draft.data as FormDataStepper);
+      if (typeof draft.currentStep === "number") {
+        setCurrentStep(draft.currentStep);
+      }
+      if (draft.completedSteps?.length) {
+        setCompletedSteps(new Set(draft.completedSteps));
+      }
+      if (draft.patientId && typeof draft.patientId === "number") {
+        setPatientId(draft.patientId);
+        setIsSavedToAPI(true);
+      }
+      toast.success("Patient draft loaded successfully", { autoClose: 2000 });
+    }
+    setDraftReady(true);
   }, [slug, methods, isNewPatient, patientId, setIsSavedToAPI]);
 
   const handleNext = () => {
@@ -818,8 +950,9 @@ export default function PatientStepper({ slug, patientId: propPatientId, onSaveC
       additionalReview: {},
     });
     
-    // Clear localStorage
-    localStorage.removeItem(`patient-${slug}`);
+    // Clear localStorage drafts
+    clearPatientDraft(slug, patientId);
+    clearPatientDraft(slug, null);
     
     // Reset state
     setCurrentStep(0);
